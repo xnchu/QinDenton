@@ -1,57 +1,40 @@
+# Raw OMNI data go to $(DATA_DIR_RAW)/omni, daily files to $(DATA_DIR_PROCESSED)/qindenton
+OMNI = $(DATA_DIR_RAW)/omni
+OUT  = $(DATA_DIR_PROCESSED)/qindenton
+URL  = https://spdf.gsfc.nasa.gov/pub/data/omni
+WGET = wget -nv -N --tries=5 --timeout=60
+YEAR = $(shell date +%Y)
 
-# Location to place downloaded OMNI data from NSSDC https site
-DIRTMP=./tmp
+all: omniupdate build dataset trim
 
-all:
-	make omniupdate
-	make ViRBO
-	make header
+build: runQD
 
-ViRBO:
-	make build
-	echo "60 2015 1" | ./runQD
-	bash add_header
+runQD: Code.f
+	gfortran -std=legacy -O2 -fcheck=bounds -o runQD Code.f
 
-build:
-	gfortran -std=legacy -o runQD Code.f
-
+# -N: only files that changed on the server are downloaded again
+# The current year has no files on the server at first: a server error (wget exit
+# code 8) is accepted for a file that was never downloaded.
 omniupdate:
-	rm -f hour/omni2_hour.dat
-	rm -f 5min/omni_5min.asc
-	rm -f 1min/omni_min.asc
-	rm -f 5min/kpdst.lst
-	make hour/omni2_hour.dat
-	make 5min/omni_5min.asc
-	make 1min/omni_min.asc
-	make 5min/kpdst.lst
+	mkdir -p $(OMNI)/low_res_omni $(OMNI)/high_res_omni
+	cd $(OMNI)/low_res_omni && $(WGET) $(URL)/low_res_omni/omni2_all_years.dat $(URL)/low_res_omni/omni2.text
+	cd $(OMNI)/high_res_omni && $(WGET) $(URL)/high_res_omni/hroformat.txt
+	cd $(OMNI)/high_res_omni && for y in `seq 1981 $$(($(YEAR) - 1))`; do \
+	  echo $(URL)/high_res_omni/omni_5min$$y.asc $(URL)/high_res_omni/omni_min$$y.asc; \
+	done | xargs -P 4 -n 1 $(WGET)
+	cd $(OMNI)/high_res_omni && for f in omni_5min$(YEAR).asc omni_min$(YEAR).asc; do \
+	  $(WGET) $(URL)/high_res_omni/$$f || { rc=$$?; \
+	    if [ $$rc = 8 ] && [ ! -f $$f ]; then echo "$$f: not on the server yet, skipped"; else exit $$rc; fi; }; \
+	done
 
-hour/omni2_hour.dat:
-	mkdir -p $(DIRTMP)
-	cd $(DIRTMP); wget -m -l1 -r https://cdaweb.gsfc.nasa.gov/pub/data/omni/low_res_omni
-	rm -f $(DIRTMP)/cdaweb.gsfc.nasa.gov/pub/data/omni/low_res_omni/omni2_all_years.dat
-	find $(DIRTMP)/cdaweb.gsfc.nasa.gov/pub/data/omni/low_res_omni/ -name "omni2*.dat" | sort | xargs -i cat {} > /n/space_data/cda/OMNI/hour/omni2_hour.dat
-	cd $(DIRTMP)/cdaweb.gsfc.nasa.gov/pub/data/omni/low_res_omni/; mv omni2* /n/space_data/cda/OMNI/hour/
-	#cd hour; ln -s /n/space_data/cda/OMNI/hour/omni2_all_years.dat omni2_hour.dat 
-	cd hour; ln -sf /n/space_data/cda/OMNI/hour/omni2_hour.dat
+# hourly first: 1995 at 5 min and 1 min starts from the hourly 1994-12-31 file
+dataset: runQD
+	./build_dataset.sh 60 1963 `expr $(YEAR) - 1962`
+	./build_dataset.sh 5 1995 `expr $(YEAR) - 1994`
+	./build_dataset.sh 1 1995 `expr $(YEAR) - 1994`
 
-5min/kpdst.lst: hour/omni2_hour.dat
-	cut -c 1-11,219-221,226-231 hour/omni2_hour.dat > tmp.dat
-#	more +280513 tmp.dat > 5min/kpdst.lst
-	tail -n +280513 tmp.dat > 5min/kpdst.lst
-	rm -f tmp.dat
-	cd 1min ; ln -s -f ../5min/kpdst.lst 
+# remove days after the end of the OMNI IMF and plasma data
+trim:
+	cd $(OUT) && python $(CURDIR)/removeQDAfterDate.py -a
 
-5min/omni_5min.asc:
-	mkdir -p $(DIRTMP)
-	cd $(DIRTMP); wget -m -l1 -r https://cdaweb.gsfc.nasa.gov/pub/data/omni/high_res_omni
-	find $(DIRTMP)/cdaweb.gsfc.nasa.gov/pub/data/omni/high_res_omni/ -name "omni_5min*.asc" | sort | xargs -i cat {} > /n/space_data/cda/OMNI/5min/omni_5min.asc	
-	cd $(DIRTMP)/cdaweb.gsfc.nasa.gov/pub/data/omni/high_res_omni/; mv omni_5min* /n/space_data/cda/OMNI/5min/
-	cd 5min; ln -sf /n/space_data/cda/OMNI/5min/omni_5min.asc
-
-1min/omni_min.asc:
-	mkdir -p $(DIRTMP)
-	cd $(DIRTMP); wget -m -l1 -r https://cdaweb.gsfc.nasa.gov/pub/data/omni/high_res_omni
-	find $(DIRTMP)/cdaweb.gsfc.nasa.gov/pub/data/omni/high_res_omni/ -name "omni_min*.asc" | sort | xargs -i cat {} > /n/space_data/cda/OMNI/1min/omni_min.asc	
-	cd $(DIRTMP)/cdaweb.gsfc.nasa.gov/pub/data/omni/high_res_omni/; mv omni_min* /n/space_data/cda/OMNI/1min/
-	cd 1min; ln -sf /n/space_data/cda/OMNI/1min/omni_min.asc
-
+.PHONY: all build omniupdate dataset trim

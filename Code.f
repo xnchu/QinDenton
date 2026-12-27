@@ -18,6 +18,7 @@ c      write(*,*)'cccccccccccccccccccccccccccccccccccccccccccccccccccccc'
       real dmy(100)
       common /years/year0,nyrs
       common wst(6)
+      common /wstat/ist(6)
       integer iyear
 
       write (*,*) ' please input cadence, starting year, no of years'
@@ -61,6 +62,7 @@ c     Fall through to 1-minute
        read (1,*,end=20)                                  ! skip header (192 lines)
       end do
  90   read (1,*,err=20,end=30) dumchar,(dmy(i),i=1,31),(wst(j),j=1,6)
+     & ,(ist(j),j=1,6)
        go to 90
  20   filein=fchar//'5min.txt'
       write (*,*) 'searching ',filein
@@ -69,6 +71,7 @@ c     Fall through to 1-minute
        read (2,*,end=21)                  
       end do
  91   read (2,*,err=21,end=30) dumchar,(dmy(i),i=1,31),(wst(j),j=1,6)
+     & ,(ist(j),j=1,6)
        go to 91
  21   filein=fchar//'hour.txt'
       write (*,*) 'searching ',filein
@@ -77,6 +80,7 @@ c     Fall through to 1-minute
        read (3,*,end=22)                  
       end do
  92   read (3,*,err=22,end=30) dumchar,(dmy(i),i=1,31),(wst(j),j=1,6)
+     & ,(ist(j),j=1,6)
        go to 92
  22   write (*,*) ' did not find previous WG file, will use averages'
       wst(1) = 0.44    ! at the average values for status 2 in table 3
@@ -85,6 +89,9 @@ c     Fall through to 1-minute
       wst(4) = 0.48    ! http://onlinelibrary.wiley.com/doi/10.1029/2006SW000296/full
       wst(5) = 0.49   
       wst(6) = 0.91
+      do i=1,6
+       ist(i) = 0
+      end do
 
  30   write (*,130) wst(1),wst(2),wst(3),wst(4),wst(5),wst(6)
  130  format ('  initial Ws :',6f7.3)
@@ -154,8 +161,10 @@ c This program calculates the 3 day average of Kp: Kp3.
       J=0      
 
 10    read(1,*,err=20,end=20) iyr4,idoy,ihr,Kp,dst
-       IF (iyr4.lt.year0.or.iyr4.ge.year0+nyrs) go to 10  ! Alin
-c       IF (iyr4.lt.year0) go to 10  ! Alin
+c     start one year early to fill the 5 day Kp history; kpdst_* writes
+c     only the requested years
+       IF (iyr4.lt.year0-1) go to 10
+       IF (iyr4.gt.year0+nyrs) go to 20
       J=J+1
       if(Kp.eq.99) then
          akp3=99.
@@ -200,6 +209,7 @@ ccccccccccccc subroutine kpdstmin   cccccccccccccccccccccccccccccccccccccccccccc
 c This program interpolate the hourly kp,kp3 and dst to 1 min data.
       subroutine kpdst_min
       common wst(6)
+      common /years/year0,nyrs
       character finput*30,fout*30
       real kp1,kp31,kp2,kp32,kp,kp3
       integer dst1,dst2,dst 
@@ -216,7 +226,8 @@ c This program interpolate the hourly kp,kp3 and dst to 1 min data.
       read(1,*)
       read(1,*,err=20,end=20) iyr1,idoy1,ihr1,kp1,kp31,dst1
       do i=0,29
-          write(2,444)iyr1,idoy1,ihr1,i,kp1,kp31,dst1
+          if (iyr1.ge.year0.and.iyr1.lt.year0+nyrs)
+     &     write(2,444)iyr1,idoy1,ihr1,i,kp1,kp31,dst1
 444   FORMAT(I4,1x,I3,1x,I2,1x,i2,1x,2(F6.2,1x),i6) 
       enddo          
 
@@ -256,7 +267,8 @@ c This program interpolate the hourly kp,kp3 and dst to 1 min data.
               iyr3=iyr1+1
           endif
           
-          write(2,444)iyr3,idoy,ih,j,kp,kp3,dst
+          if (iyr3.ge.year0.and.iyr3.lt.year0+nyrs)
+     &     write(2,444)iyr3,idoy,ih,j,kp,kp3,dst
       enddo
       
       iyr1=iyr2
@@ -268,7 +280,8 @@ c This program interpolate the hourly kp,kp3 and dst to 1 min data.
       goto 10
  
  20   do i=30,59
-          write(2,444)iyr2,idoy2,ihr2,i,kp2,kp32,dst2
+          if (iyr2.ge.year0.and.iyr2.lt.year0+nyrs)
+     &     write(2,444)iyr2,idoy2,ihr2,i,kp2,kp32,dst2
       enddo
     
       close(1,status='delete') 
@@ -282,6 +295,8 @@ cccccccccccc subroutine bsgamma_min  ccccccccccccccccccccccccccccccccccccccccccc
 
 c     this program adds bs**gamma columns    ! runs 10mins for 20years/data, and 5mins for 1year
       subroutine bsgamma_min
+      parameter (npad=30)
+      double precision tyear
       dimension bsg(6),gamma(6),idmy(7),dummy(24)
       character finput*30,fout*30
       real N,V,P
@@ -303,7 +318,10 @@ c     this program adds bs**gamma columns    ! runs 10mins for 20years/data, and
 
 10    read(1,40,err=10,end=1000) iyr,idoy,ihr,imin,(idmy(i),i=1,7),d,i1 
      $,(dummy(i),i=1,24) 
-       IF (iyr.lt.year0.or.iyr.ge.year0+nyrs) go to 10  ! Alin
+      call year(iyr,idoy,ihr,imin,tyear)
+c     keep npad days on each side, for gaps that touch a year boundary
+      IF (tyear.lt.year0-npad/365.d0) go to 10
+      IF (tyear.ge.year0+nyrs+npad/365.d0) go to 10
          By=dummy(5) 
          Bz=dummy(6)
          N=dummy(13)
@@ -344,7 +362,7 @@ c    This program is to take the 1 day average of all parameters.
 
       subroutine av1day_min
 
-      parameter (nipyr=365,nii=30000,nj=11)
+      parameter (nipyr=365,nii=30000,nj=11,npad=30)
       dimension y(nii),p(nii,nj),w(nii,nj),pv(nj)
       dimension idmy(7),dummy(24),dd(11),igap(3),it1(3),it2(3)
       double precision yrdouble
@@ -352,11 +370,11 @@ c    This program is to take the 1 day average of all parameters.
       common wst(6)
       common /years/year0,nyrs
  
-      ni=nipyr*nyrs
+      ni=nipyr*nyrs+2*npad       ! npad extra days on each side
       iy1= nint(year0)
       dyr= 1./nipyr
       do  i= 1,ni
-         y(i)= (i-0.5)*dyr
+         y(i)= (i-npad-0.5)*dyr
       enddo
       do 23002 j= 1,nj
          do 23004 i= 1,ni
@@ -382,7 +400,7 @@ c    This program is to take the 1 day average of all parameters.
          yv= iyr4m + ( idoy -1. + (ihr + imin/60.0)/24. )/doytot
 
          rii= (yv-y(1))/dyr + 1.
-         ii= rii
+         ii= floor(rii)
          ip= ii + 1
          fip= rii - ii
          fii= 1. - fip
@@ -435,14 +453,14 @@ c     This program is to linearly interpolate across the gaps in the data,calcul
 
       subroutine inter1day_min
 
-      parameter (nk=12)     
+      parameter (nk=12,npad=30)     
       character finput*30,fout*30
       dimension av1(nk,36500),gamma(6)
       data gamma/0.87,0.67,1.32,1.29,0.69,0.53/
       common wst(6)
       common /years/year0,nyrs
 
-      ni=365*nyrs
+      ni=365*nyrs+2*npad
       finput='1min/av1day.d'
       fout='1min/interav1day.d'
       
@@ -458,15 +476,20 @@ cccc  input the 1 day average
         if(av1(k,j).eq.999.) then
             j1=j-1
             j2=j+1
+            if(j1.eq.0) goto 10
             DO WHILE (av1(k,j1) .eq. 999.)
                 j1=j1-1
                 if(j1.eq.0) goto  10
             END DO
- 10         DO WHILE (av1(k,j2) .eq. 999.)
+ 10         if(j2.gt.ni) goto 20
+            DO WHILE (av1(k,j2) .eq. 999.)
                 j2=j2+1
                 if(j2.gt.ni) goto 20
             END DO
- 20         if(j1.eq.0) then
+ 20         if(j1.eq.0.and.j2.gt.ni) then
+                write(*,*) 'no valid data to average, column',k
+                stop 1
+            elseif(j1.eq.0) then
                 av1(k,j)=av1(k,j2)
             elseif(j2.gt.ni) then
                 av1(k,j)=av1(k,j1)
@@ -501,7 +524,7 @@ c     This program is to interpolate across the gaps in the one-minute data
 
       subroutine interpl_min
 
-      parameter(nc=11,nd=386,nmax=12999999)            ! nd not used, nmax < 13,100,000
+      parameter(nc=11,nd=386,nmax=12999999,npad=30)            ! nd not used, nmax < 13,100,000
       dimension av1(nc+1,99999),istatus(nc),i1(nc),i2(nc), 
      $ainter(nc),check1(nc),check2(nc),check(nc)
       double precision tyear,datamin(nc+1,nmax)
@@ -533,13 +556,15 @@ ccccccc  input the original data   ccccccccccccccccccccccccccccccccccccccccccccc
       do j=1,nmax
 444   read(2,40,err=20,end=20) iyr4,idoy,ihr,imin,(idmy(i),i=1,7),d,ii
      $,(dummy(i),i=1,24)
-      IF (iyr4.lt.year0.or.iyr4.ge.year0+nyrs) go to 444  ! Alin
+      call year(iyr4,idoy,ihr,imin,tyear)
+c     keep npad days on each side, for gaps that touch a year boundary
+      IF (tyear.lt.year0-npad/365.d0) go to 444
+      IF (tyear.ge.year0+nyrs+npad/365.d0) go to 20
          n=n+1
          itime(1,n)=iyr4
          itime(2,n)=idoy
          itime(3,n)=ihr
          itime(4,n)=imin
-         call year(iyr4,idoy,ihr,imin,tyear)
          datamin(1,n)=tyear
          datamin(2,n)=dummy(5)  !by
          datamin(3,n)=dummy(6)  !bz
@@ -760,6 +785,8 @@ cccccccccccccccccc subroutine WG_min  ccccccccccccccccccccccccccccccccccccc
 c    This program is to calculate the W and G parameters
       subroutine WG_min
       common wst(6)
+      common /wstat/ist(6)
+      common /years/year0,nyrs
       real kp,kp3
       integer dst
       dimension dat(4,60),idat(4,60),W(6),iW(6),bzn(6),S(6),bsn(6)
@@ -775,7 +802,7 @@ c    This program is to calculate the W and G parameters
             
       do i=1,6
          W(i)=wst(i)/f(i)
-         Wf(i)=0.0
+         Wf(i)=ist(i)*W(i)          ! status flags of the previous file
       enddo
               
       pid4 = atan2(1.,1.)
@@ -800,9 +827,12 @@ c52    format(a5,a4,a3,a4,a6,7a7,a10,2a7,a6,6a7,6a9,a8)
       read(2,*)
       idayold=0
        
- 10   read(2,*,err=20,end=20)iyr1,idy1,ihr1,imn1,kp,kp3,dst
-      read(1,70,err=20,end=20)iyr,idy,ihr,imn,by,iby,bz,ibz,v,iv,den,id,
+ 10   read(1,70,err=20,end=20)iyr,idy,ihr,imn,by,iby,bz,ibz,v,iv,den,id,
      $p,ip,bz1,i1,bz2,i2,bz3,i3,bz4,i4,bz5,i5,bz6,i6
+c     rows before year0 only fill the 1 hour buffer of the G parameters
+      if (iyr.ge.year0+nyrs) go to 20
+      if (iyr.lt.year0) go to 15
+      read(2,*,err=20,end=20)iyr1,idy1,ihr1,imn1,kp,kp3,dst
        if (iyr1.ne.iyr) write (*,*) 'year mismatch in WGmin input'
  70   format(i5,i4,2i3,2(f8.2,i2),f8.1,i2,f7.2,i2,f6.2,i2,6(f8.2,i2))
 
@@ -816,7 +846,7 @@ c52    format(a5,a4,a3,a4,a6,7a7,a10,2a7,a6,6a7,6a9,a8)
        open(unit=3,file=foutput,status='unknown')
       end if
 
-      n=n+1
+ 15   n=n+1
 
 cccccccc  G parameters cccccccccccccccccccccccccccccccccccc
       if(n.le.60) then
@@ -848,6 +878,7 @@ cccccccc  G parameters cccccccccccccccccccccccccccccccccccc
            idat(3,60)=iv
            idat(4,60)=id
       endif
+      if (iyr.lt.year0) go to 10
       ncap=min(n,60)
       sum1 = 0.
       sum2 = 0.
@@ -987,7 +1018,10 @@ c This program calculates the 3 day average of Kp: Kp3.
       J=0      
 
 10    read(1,*,err=20,end=20) iyr4,idoy,ihr,Kp,dst
-       IF (iyr4.lt.year0) go to 10          ! Alin: load data starting at year0
+c     start one year early to fill the 5 day Kp history; kpdst_* writes
+c     only the requested years
+       IF (iyr4.lt.year0-1) go to 10
+       IF (iyr4.gt.year0+nyrs) go to 20
       J=J+1
       if(Kp.eq.99) then
          akp3=99.
@@ -1032,6 +1066,7 @@ cccccccccccccccc kpdst_5min cccccccccccccccccccccccccccccccccccccccccccccc
 c    This program interpolate the houly kp and dst to 5-min data
       subroutine kpdst_5min
       common wst(6)
+      common /years/year0,nyrs
       character year*4,finput*30,yeard*5,fout*30
       real kp1,kp31,kp2,kp32,kp,kp3
       integer dst1,dst2,dst 
@@ -1046,7 +1081,8 @@ c    This program interpolate the houly kp and dst to 5-min data
       read(1,*)
       read(1,*,err=20,end=20) iyr1,idoy1,ihr1,kp1,kp31,dst1
       do i=0,25,5
-          write(2,444)iyr1,idoy1,ihr1,i,kp1,kp31,dst1
+          if (iyr1.ge.year0.and.iyr1.lt.year0+nyrs)
+     &     write(2,444)iyr1,idoy1,ihr1,i,kp1,kp31,dst1
 444   FORMAT(I4,1x,I3,1x,I2,1x,i2,1x,2(F6.2,1x),i6) 
       enddo          
 
@@ -1085,7 +1121,8 @@ c    This program interpolate the houly kp and dst to 5-min data
               idoy=1
               iyr3=iyr1+1
           endif
-          write(2,444)iyr3,idoy,ih,j,kp,kp3,dst
+          if (iyr3.ge.year0.and.iyr3.lt.year0+nyrs)
+     &     write(2,444)iyr3,idoy,ih,j,kp,kp3,dst
       enddo
       
       iyr1=iyr2
@@ -1097,7 +1134,8 @@ c    This program interpolate the houly kp and dst to 5-min data
       goto 10
  
  20   do i=30,55,5
-          write(2,444)iyr2,idoy2,ihr2,i,kp2,kp32,dst2
+          if (iyr2.ge.year0.and.iyr2.lt.year0+nyrs)
+     &     write(2,444)iyr2,idoy2,ihr2,i,kp2,kp32,dst2
       enddo
     
       close(1,status='delete') 
@@ -1165,7 +1203,7 @@ c     This program takes the 1 day average of the data.
 
       subroutine av1day_5min
 
-      parameter (nipyr=365,nii=30000,nj=11)      
+      parameter (nipyr=365,nii=30000,nj=11,npad=30)      
       dimension y(nii),p(nii,nj),w(nii,nj),pv(nj)
       dimension idmy(7),dummy(24),dd(11),igap(3),it1(3),it2(3)
       double precision yrdouble
@@ -1173,11 +1211,11 @@ c     This program takes the 1 day average of the data.
       common /years/year0,nyrs
       common wst(6)
  
-      ni=nipyr*nyrs
+      ni=nipyr*nyrs+2*npad       ! npad extra days on each side
       iy1= nint(year0)              ! was 1995, the 1min data over more than 20 years exceeds RAM 
       dyr= 1./nipyr                   !    also kpdst.lst starts 1995
       do  i= 1,ni
-         y(i)= (i-0.5)*dyr
+         y(i)= (i-npad-0.5)*dyr
       enddo
       do 23002 j= 1,nj
          do 23004 i= 1,ni
@@ -1203,7 +1241,7 @@ c     This program takes the 1 day average of the data.
       iyr4m= iyr4 - iy1                                        ! can be negative
       yv= iyr4m + ( idoy -1. + (ihr + imin/60.0)/24. )/doytot
       rii= (yv-y(1))/dyr + 1.                                  ! can be negative
-      ii= rii                                                  ! integer(rii)
+      ii= floor(rii)                                           ! integer(rii)
       ip= ii + 1           
       fip= rii - ii
       fii= 1. - fip
@@ -1214,7 +1252,7 @@ c     This program takes the 1 day average of the data.
           if( j.eq.4 .and. pv(j).eq.999.99 ) go to 23008
           if( j.eq.5 .and. pv(j).eq.99.99 ) go to 23008
           if( j.ge.6 .and. pv(j).eq.9999.99) go to 23008
-          if( ii.ge.1 .and. ii.le.ni ) then     ! retains data only between year0 and year0+nyrs
+          if( ii.ge.1 .and. ii.le.ni ) then     ! within the padded range
              p(ii,j)= p(ii,j) + fii*pv(j)
              w(ii,j)= w(ii,j) + fii
           endif
@@ -1238,7 +1276,7 @@ c     This program takes the 1 day average of the data.
 23010 continue
 
       open(unit=21,file=fout,status='unknown')
-      do 23014 i= 1,ni                                 ! output at year0-(year0+nyrs)
+      do 23014 i= 1,ni                                 ! padded range
          yrdouble=y(i)+iy1
          write(21,2100) yrdouble,(p(i,j),j=1,nj)
  2100    format(f9.4,11(1x,f9.4))
@@ -1257,21 +1295,21 @@ c    This program linearly interpolates across the gaps in the file,calculate bz
 
       subroutine inter1day_5min
 
-      parameter (nk=12)                   
+      parameter (nk=12,npad=30)                   
       character finput*30,fout*30,finput1*30,finput2*30
       dimension av1(nk,36500),gamma(6)
       data gamma/0.87,0.67,1.32,1.29,0.69,0.53/
       common /years/year0,nyrs
       common wst(6)
      
-      ni=365*nyrs
+      ni=365*nyrs+2*npad
       finput='5min/av1day5min.d'
       fout='5min/interav1day5min.d'
     
 ccccccc  input the 1 day average
       open(unit=1,file=finput,status='old')
       do i=1,ni
-       read(1,*,end=35) (av1(j,i),j=1,nk)        ! loads data at year0-(year0+nyrs)
+       read(1,*,end=35) (av1(j,i),j=1,nk)        ! padded range
       enddo
  35   close(1,status='delete')
    
@@ -1280,15 +1318,20 @@ ccccccc  input the 1 day average
         if(av1(k,j).eq.999.) then
             j1=j-1
             j2=j+1
+            if(j1.eq.0) goto 10
             DO WHILE (av1(k,j1) .eq. 999.)
                 j1=j1-1
                 if(j1.eq.0) goto  10
             END DO
- 10         DO WHILE (av1(k,j2) .eq. 999.)
+ 10         if(j2.gt.ni) goto 20
+            DO WHILE (av1(k,j2) .eq. 999.)
                 j2=j2+1
                 if(j2.gt.ni) goto 20
             END DO
- 20         if(j1.eq.0) then
+ 20         if(j1.eq.0.and.j2.gt.ni) then
+                write(*,*) 'no valid data to average, column',k
+                stop 1
+            elseif(j1.eq.0) then
                 av1(k,j)=av1(k,j2)
             elseif(j2.gt.ni) then
                 av1(k,j)=av1(k,j1)
@@ -1307,7 +1350,7 @@ ccccccc  input the 1 day average
 
       open(unit=2,file=fout,status='unknown')
       do i=1,ni
-         write(2,2100) (av1(j,i),j=1,nk)     ! output at year0-(year0+nyrs)
+         write(2,2100) (av1(j,i),j=1,nk)     ! padded range
  2100    format(f9.4,11(1x,f9.4))
       enddo
       close(2) 
@@ -1324,7 +1367,7 @@ c    This program  interpolates across the gaps in the 5-minute data
 
       subroutine interpl_5min
 
-      parameter(nc=11,nmax=5000000)                       ! 105192*nyrs < nmax < 8e6
+      parameter(nc=11,nmax=5000000,npad=30)                       ! 105192*nyrs < nmax < 8e6
       dimension av1(nc+1,99999),istatus(nc),i1(nc),i2(nc), 
      $ainter(nc),check1(nc),check2(nc),check(nc)
       double precision tyear,data5min(nc+1,nmax) 
@@ -1343,7 +1386,7 @@ c    This program  interpolates across the gaps in the 5-minute data
 cccccccc  input the 1 day average ccccccccccccccccccccccccccccccccccccccccccccccccccccccc
       open(unit=1,file=finput1,status='old')
       do i=1,999999
-      read(1,*,end=34)(av1(j,i),j=1,12)    ! loads data at year0-(year0+nyrs)
+      read(1,*,end=34)(av1(j,i),j=1,12)    ! padded range
       enddo
  34   close(1,status='delete')
       nday=i-1
@@ -1355,13 +1398,15 @@ ccccccc  input the original data   ccccccccccccccccccccccccccccccccccccccccccccc
       do i=1,nmax
 555   read(2,40,err=20,end=20) iyr4,idoy,ihr,imin,aa,By,Bz,aa,
      $V,aa,den,aa,P,aa
-       IF (iyr4.lt.year0.or.iyr4.ge.year0+nyrs) go to 555  ! Alin: load data  at year0-(year0+nyrs)
+      call year(iyr4,idoy,ihr,imin,tyear)
+c     keep npad days on each side, for gaps that touch a year boundary
+      IF (tyear.lt.year0-npad/365.d0) go to 555
+      IF (tyear.ge.year0+nyrs+npad/365.d0) go to 20
          n=n+1
          itime(1,n)=iyr4
          itime(2,n)=idoy
          itime(3,n)=ihr
          itime(4,n)=imin
-         call year(iyr4,idoy,ihr,imin,tyear)
          data5min(1,n)=tyear
          data5min(2,n)=By  !by
          data5min(3,n)=Bz  !bz
@@ -1512,7 +1557,7 @@ cw     &    write (*,*) ' year',itime(1,j),' started'
                  fav=0.0
                  if(data5min(1,j).lt. av1(1,1)) fav=av1(k,1)
                  if(data5min(1,j).gt. av1(1,nday)) fav=av1(k,nday)
-                 do  i3=1,99999
+                 do  i3=1,nday-1
                    if( data5min(1,j).ge.av1(1,i3) .and.data5min(1,j).le.
      $av1(1,i3+1))  then
                      fav=(data5min(1,j)-av1(1,i3))*(av1(k,i3+1)
@@ -1530,7 +1575,7 @@ cw     &    write (*,*) ' year',itime(1,j),' started'
              istatus(n)=0
          endif
 
-         if(check2(n).eq.1.and.i2(n).eq.nm
+         if(check2(n).eq.1.and.i2(n).eq.ni
      $.and.(j-i1(n)).ge.3*correltime(n)) then
              istatus(n)=0
          endif
@@ -1561,6 +1606,8 @@ ccc  Alin: Calculation of W pars is recursive, all but W3 converge quickly
 c     This program is to calculate the W and G parameters
       subroutine WG_5min
       common wst(6)
+      common /wstat/ist(6)
+      common /years/year0,nyrs
       real kp,kp3
       integer dst
       dimension dat(4,60),idat(4,60),W(6),iW(6),bzn(6),S(6),bsn(6)
@@ -1576,7 +1623,7 @@ c     This program is to calculate the W and G parameters
      
       do i=1,6
         W(i)=wst(i)/f(i)
-        Wf(i)=0.0
+        Wf(i)=ist(i)*W(i)          ! status flags of the previous file
       enddo
 
       pid4 = atan2(1.,1.)
@@ -1601,9 +1648,12 @@ c52    format(a5,a4,a3,a4,a6,7a7,a10,2a7,a6,6a7,6a9,a8)
       read(2,*)
       idayold=0
        
- 10   read(2,*,err=20,end=20)iyr1,idy1,ihr1,imn1,kp,kp3,dst
-      read(1,70,err=20,end=20)iyr,idy,ihr,imn,by,iby,bz,ibz,v,iv,den,id,
+ 10   read(1,70,err=20,end=20)iyr,idy,ihr,imn,by,iby,bz,ibz,v,iv,den,id,
      $p,ip,bz1,i1,bz2,i2,bz3,i3,bz4,i4,bz5,i5,bz6,i6
+c     rows before year0 only fill the 1 hour buffer of the G parameters
+      if (iyr.ge.year0+nyrs) go to 20
+      if (iyr.lt.year0) go to 15
+      read(2,*,err=20,end=20)iyr1,idy1,ihr1,imn1,kp,kp3,dst
        if (iyr1.ne.iyr) write (*,*) 'year mismatch in WG_5min input',
      & iyr1, iyr
  70   format(i5,i4,2i3,2(f8.2,i2),f8.1,i2,f7.2,i2,f6.2,i2,6(f8.2,i2))
@@ -1618,7 +1668,7 @@ c52    format(a5,a4,a3,a4,a6,7a7,a10,2a7,a6,6a7,6a9,a8)
        open(unit=3,file=foutput,status='unknown')
       end if
 
-      n=n+1
+ 15   n=n+1
 
 cccccccc  G parameters cccccccccccccccccccccccccccccccccccc
       if(n.le.12) then
@@ -1650,6 +1700,7 @@ cccccccc  G parameters cccccccccccccccccccccccccccccccccccc
            idat(3,12)=iv
            idat(4,12)=id
       endif
+      if (iyr.lt.year0) go to 10
       ncap=min(n,12)
       sum1 = 0.
       sum2 = 0.
@@ -1747,7 +1798,7 @@ c       if (dst.ne.99999)
 500    format(a10,'T',a8,i5,x,4i3,' 00',x,                
      &  2f7.2,f7.1,x,2f7.2,x,3f7.2,x,
      &  8i2,x,
-     &  2f6.2,i6,x,6f7.2,x,6f7.3,x,6i2)
+     &  2f6.2,i6,x,6f7.2,x,6f8.3,x,6i2)
       
       Go To 10
 
@@ -1863,7 +1914,9 @@ c This program calculates the 3 day average of Kp,Kp3,and add bs**gamma columns
 
 10    read(1,300,err=20,end=20) iyr4,idoy,ihr,aa,by,bz,aa,N,
      $V,aa,P,aa,Kkp,aa,dst,aa
-       IF (iyr4.lt.year0.or.iyr4.ge.year0+nyrs) go to 10  ! Alin
+c     keep one year on each side, for the Kp history and for gaps that
+c     touch a year boundary
+       IF (iyr4.lt.year0-1.or.iyr4.gt.year0+nyrs) go to 10
       Kp=Kkp
      
       
@@ -1911,7 +1964,7 @@ C    Calculate akp3
          akp3= akp/weight 
       endif
    
-      WRITE(2,444)iyr4,idoy,ihr,By,Bz,V,N,p,Kp,akp3,dst,(bsg(j),j=1,6)
+      WRITE(2,444)iyr4,idoy,ihr,By,Bz,V,N,p,Kp,akp3,dst,(bsg(k),k=1,6)
  444  FORMAT(I4,1x,I3,1x,I2,1x,2F8.2,F8.1,F7.2,F6.2,2(F6.2,1x),i6,6f8.2) 
       goto 10
  
@@ -1954,6 +2007,7 @@ c    This program is to take the 1 year average of the hourly data
       open(unit=11,file=finput,status='old')
  34   read(11,20,err=34,end=300)iyr4,idoy,ihr,(pv(j),j=1,5),
      $a,a,idst,(pv(j),j=6,nj)
+         if (iyr4.lt.year0.or.iyr4.ge.year0+nyrs) go to 34
  20   format(I4,1x,I3,1x,I2,1x,2F8.2,F8.1,F7.2,F6.2,2(F6.2,1x),i6,6f8.2)     
         
          if( mod(iyr4,4).eq.0 ) then
@@ -2018,7 +2072,7 @@ cccccccccccccc subroutine av20days ccccccccccccccccccccccccccccccccccccccccccccc
 c    this program is to take the 20 days average of the hourly data
 
       subroutine av20days
-      parameter (nipyr=18,nii=10000,nj=11)
+      parameter (nipyr=18,nii=10000,nj=11,npad=18)
       dimension y(nii),p(nii,nj),w(nii,nj),pv(nj)
       dimension idmy(7),dummy(24),dd(11),igap(3),it1(3),it2(3)
       double precision yrdouble
@@ -2026,11 +2080,11 @@ c    this program is to take the 20 days average of the hourly data
       common wst(6)
       common /years/year0,nyrs
  
-      ni=nipyr*nyrs
+      ni=nipyr*nyrs+2*npad       ! one extra year on each side
       iy1=nint(year0)                ! was 1963
       dyr= 1./nipyr
       do  i= 1,ni
-         y(i)= (i-0.5)*dyr
+         y(i)= (i-npad-0.5)*dyr
       enddo
       do 23002 j= 1,nj
          do 23004 i= 1,ni
@@ -2057,7 +2111,7 @@ c    this program is to take the 20 days average of the hourly data
          yv= iyr4m + ( idoy -1. + ihr/24. )/doytot
 
          rii= (yv-y(1))/dyr + 1.
-         ii= rii
+         ii= floor(rii)
          ip= ii + 1
          fip= rii - ii
          fii= 1. - fip
@@ -2475,7 +2529,7 @@ ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
                  fav=0.0
 	         if(datahr(1,j).lt. av20(1,1)) fav=av20(k,1)
                  if(datahr(1,j).gt. av20(1,nd)) fav=av20(k,nd)
-                 do  i3=1,99999
+                 do  i3=1,nd-1
                     if( datahr(1,j).ge.av20(1,i3) .and.datahr(1,j).le.
      $av20(1,i3+1))  then
                      fav=(datahr(1,j)-av20(1,i3))*(av20(k,i3+1)
@@ -2526,6 +2580,8 @@ c     this program is to calculate the W and G parameters
 
       subroutine WGhour
       common wst(6)
+      common /wstat/ist(6)
+      common /years/year0,nyrs
       real kp,kp3,Na,Nb,Ng,Nw
       integer dst
       dimension W(6),iW(6),bzna(6),S(6,4),bznb(6)
@@ -2541,7 +2597,7 @@ c     this program is to calculate the W and G parameters
       
       do i=1,6
         W(i)=wst(i)/f(i)
-        Wf(i)=0.0
+        Wf(i)=ist(i)*W(i)          ! status flags of the previous file
       enddo
        
       pid4 = atan2(1.,1.)
@@ -2568,6 +2624,9 @@ c52    format(a5,a4,a3,a7,7a7,a10,2a7,a6,6a7,6a9,a8)
      $p,ip,kp,kp3,dst,bz1,i1,bz2,i2,bz3,i3,bz4,i4,bz5,i5,bz6,i6
  70   format(i5,i4,i3,2(f8.2,i2),f8.1,i2,f7.2,i2,f6.2,i2,
      $2f6.2,i6,6(f8.2,i2))
+c     rows before year0 only set the previous hour's values
+      if (iyr.ge.year0+nyrs) go to 20
+      if (iyr.lt.year0) go to 44
 
       call daymonth(iyr,idy,jmo,iday)
       call utc(iyr,jmo,iday,ihr,imn,datechar,timechar,mchar,dchar)
@@ -2579,7 +2638,7 @@ c52    format(a5,a4,a3,a7,7a7,a10,2a7,a6,6a7,6a9,a8)
        open(unit=3,file=foutput,status='unknown')
       end if
 
-         n=n+1
+ 44      n=n+1
          Byb = by
          Bzb = bz
          Nb = den
@@ -2590,6 +2649,7 @@ c52    format(a5,a4,a3,a7,7a7,a10,2a7,a6,6a7,6a9,a8)
          bznb(4)=bz4
          bznb(5)=bz5
          bznb(6)=bz6
+         if (iyr.lt.year0) go to 46
          if (Bya.eq.999.9) then
                Bya=Byb
                Bza=Bzb
@@ -2679,7 +2739,7 @@ cccccccccccccc W parameters ccccccccccccccccccccccccccccccccccccccccccccc
       enddo
 
 cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  
-               Bya=Byb
+ 46            Bya=Byb
                Bza=Bzb
                Na=Nb
                Va=Vb
@@ -2689,6 +2749,7 @@ cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
                bzna(4)=bznb(4)
                bzna(5)=bznb(5)
                bzna(6)=bznb(6)
+               if (iyr.lt.year0) go to 10
          
 c         write(3,50)iyr,idy,ihr,by,bz,v,den,p,G1,G2,G3,
 c     $iby,ibz,iv,id,ip,iG1,iG2,iG3,kp,kp3,dst,(bznb(i),i=1,6),
@@ -2705,7 +2766,7 @@ cx       if (dst.ne.99999)
 500    format(a10,'T',a8,i5,x,4i3,' 00',x,
      &  2f7.2,f7.1,x,2f7.2,x,3f7.2,x,
      &  8i2,x,
-     &  2f6.2,i6,x,6f7.2,x,6f7.3,x,6i2)
+     &  2f6.2,i6,x,6f7.2,x,6f8.3,x,6i2)
       
       Go to 10
 
