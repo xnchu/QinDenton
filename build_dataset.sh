@@ -2,11 +2,16 @@
 # Build Qin-Denton daily files (with header) for a range of years.
 #   build_dataset.sh CADENCE START_YEAR N_YEARS [OUT_DIR]
 # CADENCE is 60, 5 or 1. Years run in order, because each year takes its initial
-# W values from the previous year's Dec 31 file in OUT_DIR. Build the hourly set
-# first: 1995 at 5 min and 1 min starts from the hourly 1994-12-31 file.
+# W values from the files of the previous Dec 31 in OUT_DIR: the restart file, which
+# has the full precision, or else the daily file. Build the hourly set first: 1995 at
+# 5 min and 1 min starts from the hourly 1994-12-31 file.
 #
 # INIT_DIR (optional): directory holding [START_YEAR-1]/ to initialise the first
 # year from, so that a long range can be split into independent chunks.
+#
+# A year is made in a temporary directory. check_daily.py moves it to OUT_DIR only if
+# every record of the year is there; otherwise the build stops with exit code 1 and
+# the files in OUT_DIR stay as they were. The current year may end with the input.
 #
 # Code.f rereads its whole input file for every year, so only the years it uses
 # are given to it: the year itself and 30 days on each side at 5 min and 1 min
@@ -36,7 +41,10 @@ if [ "$cad" != 60 ]; then
   # hourly Kp and Dst, from one year early for the 5-day Kp history
   awk -v y=$((y0 - 1)) 'substr($0, 1, 4) + 0 >= y' "$low" | cut -c 1-11,219-221,226-231 > $sfx/kpdst.lst
 fi
-lastyear=$(tail -n 1 "$low" | cut -c 1-4)        # last year in the hourly file
+lasthour=$(tail -n 1 "$low" | cut -c 1-11)       # year, day and hour of the last hourly record
+lastyear=${lasthour%% *}
+[[ $lasthour =~ ^[0-9]{4}\ [\ 0-9]{3}\ [\ 0-9]{2}$ ]] || {
+  echo "ERROR: bad last record in $low" >&2; exit 1; }
 
 has_data() {
   [ "$lastyear" -ge "$1" ] || return 1
@@ -50,6 +58,16 @@ pad_year() {
   if [ -f "$high/$1$(($2 + 1)).asc" ]; then head -n $3 "$high/$1$(($2 + 1)).asc"; fi
 }
 
+# earlier one of the last hourly record and the last high-resolution record in file $1
+input_end() {
+  local m=0 a b
+  if [ "$cad" != 60 ]; then m=$((60 - cad)); fi
+  a=$(printf '%d %d %d %d' $lasthour $m)
+  if [ "$cad" = 60 ]; then echo "$a"; return; fi
+  b=$(tail -n 1 "$1" | cut -c 1-14)
+  printf '%s\n%d %d %d %d\n' "$a" $b | sort -n -k1,1 -k2,2 -k3,3 -k4,4 | head -n 1
+}
+
 for ((y = y0; y < y0 + n; y++)); do
   if ! has_data $y; then
     if [ $y -lt "$(date +%Y)" ]; then echo "no $sfx OMNI data for $y in $omni" >&2; exit 1; fi
@@ -57,22 +75,42 @@ for ((y = y0; y < y0 + n; y++)); do
     break
   fi
   p=$((y - 1))
-  mkdir -p "$out/$y"
-  ln -sfn "$out/$y" $y
+  mkdir $y
   if [ $y = "$y0" ] && [ -n "${INIT_DIR:-}" ]; then ln -sfn "$INIT_DIR/$p" $p
   elif [ -d "$out/$p" ]; then ln -sfn "$out/$p" $p; fi
 
+  if [ "$cad" != 60 ]; then
+    for q in $p $((y + 1)); do
+      if [ $q -ge 1981 ] && [ $q -le "$lastyear" ] && ! has_data $q; then
+        echo "WARNING: no $sfx OMNI data for $q, gaps in $y that touch that year are filled from $y only" >&2
+      fi
+    done
+  fi
   rm -f 5min/omni_5min.asc 1min/omni_min.asc
   if [ "$cad" = 1 ]; then pad_year omni_min $y $((30 * 1440)) > 1min/omni_min.asc; fi
   if [ "$cad" = 5 ]; then pad_year omni_5min $y $((30 * 288)) > 5min/omni_5min.asc; fi
 
-  echo "$cad $y 1" | "$repo/runQD" > run.log 2>&1 || { cat run.log >&2; exit 1; }
-  grep -q 'ALL DONE' run.log || { cat run.log >&2; exit 1; }
-  init=$(grep -A1 -B1 'initial Ws' run.log | tr -s ' \n' ' ')
+  if ! echo "$cad $y 1" | "$repo/runQD" > run.log 2>&1 || ! grep -q 'ALL DONE' run.log; then
+    cat run.log >&2
+    echo "ERROR: runQD failed for $sfx $y; $out/$y was not changed" >&2
+    exit 1
+  fi
+  init=$(sed -n 's/^ *initial state: //p' run.log | tr -s ' ')
+  # the year before was made by this run, so its restart file must be good
+  if [ $y -gt "$y0" ] && [ "${init#restart file}" = "$init" ]; then
+    cat run.log >&2
+    echo "ERROR: $sfx $y did not start from the restart file of $p" >&2
+    exit 1
+  fi
 
-  c=0
-  for f in $y/QinDenton_*_$sfx; do
-    cat "$repo/QDheader.txt" "$f" > "$f.txt"; rm "$f"; c=$((c + 1))
-  done
-  echo "$sfx $y: $c files;$init"
+  end=()
+  if [ $y -ge "$(date +%Y)" ]; then end=(--input-end "$(input_end "$high/omni_${sfx/1min/min}$y.asc")"); fi
+  if ! msg=$(python3 "$repo/check_daily.py" install "$work" "$out" "$cad" $y ${end[@]+"${end[@]}"} 2>&1); then
+    grep -E 'WARNING|last output' run.log >&2 || true
+    echo "$msg" >&2
+    echo "ERROR: $sfx $y is incomplete; $out/$y was not changed" >&2
+    exit 1
+  fi
+  rm -rf "${work:?}/$y"                          # the next year links to it in OUT_DIR
+  echo "$msg; initial state: $init"
 done
