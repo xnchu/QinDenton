@@ -17,6 +17,23 @@ post-processing on the NASA OMNI data set. `make all` downloads OMNI and builds 
 hourly, 5-minute, and 1-minute files. (`scriptQD.sh` is the older script used at LANL;
 its paths only exist there.)
 
+## Download the data
+The finished files are in the [data releases](https://github.com/xnchu/QinDenton/releases), so there is no need to run the code.
+Data up to 2026-12-06 ([release notes](https://github.com/xnchu/QinDenton/releases/tag/data-2026-12-06)):
+
+| Cadence | Period | Download | Unpacked |
+|---|---|---|---|
+| 1 hour | 1963-2026 | [QinDenton_hourly_1963-2026.tar.gz](https://github.com/xnchu/QinDenton/releases/download/data-2026-12-06/QinDenton_hourly_1963-2026.tar.gz) (30 MB) | 0.35 GB |
+| 5 min | 1995-2026 | [QinDenton_5min_1995-2026.tar.gz](https://github.com/xnchu/QinDenton/releases/download/data-2026-12-06/QinDenton_5min_1995-2026.tar.gz) (172 MB) | 0.92 GB |
+| 1 min | 1995-2026 | [QinDenton_1min_1995-2026.tar.gz](https://github.com/xnchu/QinDenton/releases/download/data-2026-12-06/QinDenton_1min_1995-2026.tar.gz) (676 MB) | 4.15 GB |
+
+They unpack to one file per day, `qindenton/[year]/QinDenton_[yyyymmdd]_[hour,5min,1min].txt`. Gaps are filled: the
+status flags are 2 for observed, 1 for interpolated and 0 for average values. The last weeks of the hourly files are filled values
+(see the release notes).
+
+Please cite [Qin et al., 2007](https://doi.org/10.1029/2006SW000296) and acknowledge NASA/GSFC's Space Physics
+Data Facility's OMNIWeb service and OMNI data.
+
 ## Quick start (NCAR paths)
 Set `DATA_DIR_RAW` and `DATA_DIR_PROCESSED`, then run `make all`, or its steps one by one:
 
