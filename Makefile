@@ -5,12 +5,22 @@ URL  = https://spdf.gsfc.nasa.gov/pub/data/omni
 WGET = wget -nv -N --tries=5 --timeout=60
 YEAR = $(shell date +%Y)
 
-all: omniupdate build dataset trim
+# The steps of a full build depend on each other only through the data directories, so
+# they are run one after the other, also with make -j: a step starts only when the one
+# before it succeeded. Each step can still be run by itself.
+all:
+	$(MAKE) omniupdate
+	$(MAKE) build
+	$(MAKE) dataset
+	$(MAKE) trim
+
+# keeps the order for steps given on one command line, e.g. make -j4 dataset trim
+.NOTPARALLEL:
 
 build: runQD
 
 runQD: Code.f
-	gfortran -std=legacy -O2 -fcheck=bounds -o runQD Code.f
+	gfortran -std=legacy -Werror=line-truncation -O2 -fcheck=bounds -o runQD Code.f
 
 # -N: only files that changed on the server are downloaded again
 # The current year has no files on the server at first: a server error (wget exit
@@ -33,8 +43,12 @@ dataset: runQD
 	./build_dataset.sh 5 1995 `expr $(YEAR) - 1994`
 	./build_dataset.sh 1 1995 `expr $(YEAR) - 1994`
 
+# regression tests; needs the OMNI files, writes only to a temporary directory
+test:
+	python3 tests/test_qd.py
+
 # remove days after the end of the OMNI IMF and plasma data
 trim:
 	cd $(OUT) && python $(CURDIR)/removeQDAfterDate.py -a
 
-.PHONY: all build omniupdate dataset trim
+.PHONY: all build omniupdate dataset trim test

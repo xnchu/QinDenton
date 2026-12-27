@@ -29,7 +29,8 @@ def removeFilesAfterDate(indate):
     if this_year<start_year: raise Exception
     check_years = [start_year+n for n in range(1+this_year-start_year)]
     for year in check_years:
-        filelist = sorted(glob.glob('{0}/QinDenton_*.txt'.format(year)))
+        filelist = sorted(glob.glob('{0}/QinDenton_*.txt'.format(year)) +
+                          glob.glob('{0}/QinDenton_*.restart'.format(year)))
         for fn in filelist:
             fdate = dup.parse(re.search(r'\d{8}', fn).group())
             if fdate > indate:
