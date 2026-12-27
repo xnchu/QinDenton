@@ -1,11 +1,10 @@
-#!/usr/bin/python2.6
+#!/usr/bin/env python3
 
 import os, glob, re
 import urllib.request
 import datetime as dt
 from optparse import OptionParser
 import dateutil.parser as dup
-import spacepy.time as spt
 
 
 def parserSetup():
@@ -32,31 +31,26 @@ def removeFilesAfterDate(indate):
     for year in check_years:
         filelist = sorted(glob.glob('{0}/QinDenton_*.txt'.format(year)))
         for fn in filelist:
-            fdate = dup.parse(re.search('\d{8}', fn).group())
+            fdate = dup.parse(re.search(r'\d{8}', fn).group())
             if fdate > indate:
                 os.unlink(fn)
 
 
 def findLastValidDate():
     '''Parse the OMNI webpage to find the last valid date for IMF and plasma data'''
-    proxies = {'http': 'http://proxyout.lanl.gov:8080/'}
-    #opener = urllib.FancyURLopener(proxies)
-    opener = urllib.request.FancyURLopener()
-    siteurl = 'http://omniweb.gsfc.nasa.gov/html/omni_min_data.html'
-    out = opener.open(siteurl)
-    dat = out.readlines()
+    # a proxy, if needed, is taken from the environment variable https_proxy
+    siteurl = 'https://omniweb.gsfc.nasa.gov/html/omni_min_data.html'
+    with urllib.request.urlopen(siteurl, timeout=60) as out:
+        dat = out.readlines()
     candidates = [line.decode('latin1') for line in dat if 'IMF and Plasma' in line.decode('latin1')]
     if len(candidates)>=1:
         try:
-            last_valid = re.findall('\d{4}-\d{2}-\d{2}', candidates[0])
+            last_valid = re.findall(r'\d{4}-\d{2}-\d{2}', candidates[0])
             last_valid[1]
         except:
             raise Exception("Can't uniquely determine a valid end date.  (try)")            
     else:
         raise Exception("Can't uniquely determine a valid end date.")
-    #now parse last valid (yyyy DOY)
-    #yy, doy = last_valid.split()
-    #mm, dd = spt.doy2date(int(yy), int(doy))
     vdate = dt.datetime.strptime(last_valid[1],'%Y-%m-%d')
     #print vdate
     return vdate
