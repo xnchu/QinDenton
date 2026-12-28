@@ -11,13 +11,20 @@
 #
 # A year is made in a temporary directory. check_daily.py moves it to OUT_DIR only if
 # every record of the year is there; otherwise the build stops with exit code 1 and
-# the files in OUT_DIR stay as they were. The current year may end with the input.
+# the files in OUT_DIR stay as they were.
+#
+# OMNI fills the rest of the current year with fill values up to Dec 31, and runQD makes
+# records from them too. The year in which the OMNI data end (check_daily.py data-end:
+# solar wind, Kp and Dst) is therefore installed up to that time only, without a restart
+# file, also in January, when it is no longer the current year. The OMNI records of a past
+# year must still go on to Dec 31: a file that stops before is a damaged download.
 #
 # Code.f rereads its whole input file for every year, so only the years it uses
 # are given to it: the year itself and 30 days on each side at 5 min and 1 min
 # (npad in Code.f), for gaps that touch a year boundary.
 #
-# The current year is skipped, with a message, while OMNI has no data for it.
+# The current year is skipped, with a message, while OMNI has no data for it (no files,
+# or only fill values). For a past year this is an error.
 set -euo pipefail
 cad=$1 y0=$2 n=$3
 repo=$(cd "$(dirname "$0")" && pwd)
@@ -46,8 +53,11 @@ lastyear=${lasthour%% *}
 [[ $lasthour =~ ^[0-9]{4}\ [\ 0-9]{3}\ [\ 0-9]{2}$ ]] || {
   echo "ERROR: bad last record in $low" >&2; exit 1; }
 
-has_data() {
-  [ "$lastyear" -ge "$1" ] || return 1
+dataend=$(python3 "$repo/check_daily.py" data-end "$omni" "$cad") || {
+  echo "ERROR: cannot find the end of the $sfx OMNI data; $out was not changed" >&2; exit 1; }
+endyear=${dataend%% *}
+
+has_file() {
   case $cad in 5) [ -f "$high/omni_5min$1.asc" ];; 1) [ -f "$high/omni_min$1.asc" ];; esac
 }
 
@@ -58,19 +68,12 @@ pad_year() {
   if [ -f "$high/$1$(($2 + 1)).asc" ]; then head -n $3 "$high/$1$(($2 + 1)).asc"; fi
 }
 
-# earlier one of the last hourly record and the last high-resolution record in file $1
-input_end() {
-  local m=0 a b
-  if [ "$cad" != 60 ]; then m=$((60 - cad)); fi
-  a=$(printf '%d %d %d %d' $lasthour $m)
-  if [ "$cad" = 60 ]; then echo "$a"; return; fi
-  b=$(tail -n 1 "$1" | cut -c 1-14)
-  printf '%s\n%d %d %d %d\n' "$a" $b | sort -n -k1,1 -k2,2 -k3,3 -k4,4 | head -n 1
-}
-
 for ((y = y0; y < y0 + n; y++)); do
-  if ! has_data $y; then
-    if [ $y -lt "$(date +%Y)" ]; then echo "no $sfx OMNI data for $y in $omni" >&2; exit 1; fi
+  if [ $y -gt "$endyear" ] || ! has_file $y; then
+    if [ $y -lt "$(date +%Y)" ]; then
+      echo "ERROR: no $sfx OMNI data for $y in $omni; $out/$y was not changed" >&2
+      exit 1
+    fi
     echo "$sfx $y: no OMNI data yet, skipped"
     break
   fi
@@ -81,7 +84,7 @@ for ((y = y0; y < y0 + n; y++)); do
 
   if [ "$cad" != 60 ]; then
     for q in $p $((y + 1)); do
-      if [ $q -ge 1981 ] && [ $q -le "$lastyear" ] && ! has_data $q; then
+      if [ $q -ge 1981 ] && [ $q -le "$lastyear" ] && ! has_file $q; then
         echo "WARNING: no $sfx OMNI data for $q, gaps in $y that touch that year are filled from $y only" >&2
       fi
     done
@@ -104,7 +107,10 @@ for ((y = y0; y < y0 + n; y++)); do
   fi
 
   end=()
-  if [ $y -ge "$(date +%Y)" ]; then end=(--input-end "$(input_end "$high/omni_${sfx/1min/min}$y.asc")"); fi
+  if [ $y = "$endyear" ]; then
+    end=(--input-end "$dataend")
+    if [ $y -lt "$(date +%Y)" ]; then end+=(--full-year); fi
+  fi
   if ! msg=$(python3 "$repo/check_daily.py" install "$work" "$out" "$cad" $y ${end[@]+"${end[@]}"} 2>&1); then
     grep -E 'WARNING|last output' run.log >&2 || true
     echo "$msg" >&2

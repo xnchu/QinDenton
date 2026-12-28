@@ -42,7 +42,7 @@ Set `DATA_DIR_RAW` and `DATA_DIR_PROCESSED`, then run `make all`, or its steps o
 | `make omniupdate` | downloads OMNI from SPDF to `$DATA_DIR_RAW/omni/{low,high}_res_omni` (only files that changed) |
 | `make build` | compiles `runQD` |
 | `make dataset` | writes `$DATA_DIR_PROCESSED/qindenton/[year]/QinDenton_[yyyymmdd]_[hour,5min,1min].txt`: hourly from 1963, 5 min and 1 min from 1995 |
-| `make trim` | removes days after the end of the OMNI IMF and plasma data |
+| `make trim` | removes days after the end of the OMNI IMF and plasma data, as given on the OMNI web page |
 | `make test` | runs the [regression tests](#tests) |
 
 `make all` runs the first four steps in this order, also with `make -j`, and stops at the first one that fails.
@@ -52,11 +52,19 @@ Set `DATA_DIR_RAW` and `DATA_DIR_PROCESSED`, then run `make all`, or its steps o
 files of the previous December 31. It needs `python3` (3.6 or later).
 
 A year is made in a temporary directory and checked by `check_daily.py`: every day of the year must have a file with
-one record per time step, in order, with finite values. Only then are the files moved to the output directory. If the
+one record per time step, in order, with finite values and without fill values in Kp, akp3 and Dst, and the year must have
+observed solar wind data. Only then are the files moved to the output directory. If the
 input cannot be read, or records are missing, the build stops with a message and exit code 1, and the existing files
 are not changed. If a build is interrupted while it moves the files, each file is still complete, but the year can be a mix
-of old and new files: run it again. Only the current year may end early, with the last record of the input. It is skipped while OMNI has
-no data for it. `./check_daily.py check DIR CADENCE YEAR [N_YEARS] [--until YYYY-MM-DD]` checks existing files.
+of old and new files: run it again.
+
+OMNI pads the current year with fill values up to December 31. The files stop where the data end: at the last record with an
+observed By, Bz, V, N or P at that cadence, or at the last Kp and Dst if that is earlier. The last day can be incomplete, and
+the year gets no restart file. In January this also applies to the previous year. A new year is skipped while OMNI has only fill
+values, or no file, for it. For a past year it is an error if there are no data, or if the OMNI records do not reach December 31.
+A build also stops if the output directory has files of days after the end of the data: remove them first if the input is right.
+`./check_daily.py check DIR CADENCE YEAR [N_YEARS] [--until YYYY-MM-DD[THH:MM]]` checks existing files; `--until` is the last
+day, or the time of the last record if the last day is incomplete.
 The sections below describe the same steps by hand.
 
 ### Fixes to Code.f (December 2026)
@@ -90,6 +98,9 @@ The sections below describe the same steps by hand.
 - Records that could not be read were skipped or ended the input without a message. They now stop the run, as do
   missing or repeated records, and a last record that is cut short.
 - Long runs went past fixed array sizes, or stopped reading there. The arrays now have the size that is needed.
+- `build_dataset.sh` installed the days for which OMNI has only fill values, with Kp 99.00 and Dst 99999, until `make trim`
+  removed them. They are no longer installed. `removeQDAfterDate.py` deleted everything after the date it found on the OMNI
+  web page, without a check of that date; it now has a limit (see [below](#to-remove-daily-files-for-which-there-are-no-omni-data)).
 
 ## Download the OMNI data
 Two options:
@@ -168,7 +179,9 @@ type `bash add_header`
 Output files are in yearly directories as above and with suffix .txt
  
 ### To remove daily files for which there are no OMNI data
-`./removeQDAfterDate.py -a`
+`./removeQDAfterDate.py -a`, or `-d YYYY-MM-DD` to give the last day to keep, in the directory with the yearly directories.
+`-a` takes the date from the OMNI web page. `-n` (`--dry-run`) only lists the files. If more than 60 days (`--max-days`) would
+be removed, the script stops with exit code 1 and deletes nothing; `--force` overrides this.
 
 ### To calculate mag field parameters AND add header
 Use `build_dataset.sh` or `make dataset`, as described in the quick start.
@@ -182,4 +195,5 @@ about 10 minutes on one core.
 
 The tests compare one run over several years with one run per year at all three cadences, compare the filled gaps with a separate
 double-precision calculation (`tests/reference.py`), and check restart files, damaged and incomplete input, and the order of
-`make -j`. `runQD` is compiled with all run-time checks for them.
+`make -j`. The same separate calculation checks Kp, akp3 and Dst against the hourly OMNI file, and G1-G3 and W1-W6 against the solar
+wind columns of the output, to the precision of the output. `runQD` is compiled with all run-time checks for them.
