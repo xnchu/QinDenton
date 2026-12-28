@@ -11,15 +11,19 @@ KEEP=1). runQD is compiled with all run-time checks, traps for invalid floating 
 operations, and signalling NaN in variables that are not set (-O1, because the vector
 instructions of -O2 also touch array elements that are not used).
 """
+import contextlib
 import datetime as dt
 import glob
+import io
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -175,6 +179,19 @@ class Case(unittest.TestCase):
         self.assertTrue((abs(out[:, :5] - v) <= HALF_DIGIT).all(), abs(out[:, :5] - v).max(axis=0))
         np.testing.assert_array_equal(out[:, 8:13], s)
         self.assertTrue((s < 2).any())                              # there were gaps to fill
+        self.matches_definitions(out, t, cad, year0)
+
+    def matches_definitions(self, out, t, cad, year0):
+        """Kp, akp3, Dst, G1-G3 and W1-W6; the message has all columns that are wrong"""
+        wrong = []
+        for name, (x, expected, tol) in reference.derived(out, t, kp_dst(), year0, cad).items():
+            self.assertEqual(len(x), len(expected))
+            d = abs(x - expected)
+            bad = np.count_nonzero(~(d <= tol))                     # also NaN
+            if bad:
+                wrong.append(f'{name}: {bad} of {len(d)} differ from the definition, max {d.max():.4g}')
+        if wrong:
+            self.fail('\n' + '\n'.join(wrong))
 
     def ok(self, r):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -185,12 +202,19 @@ class Case(unittest.TestCase):
 
 
 _archive = []
+_kp_dst = []
 
 
 def archive():
     if not _archive:
         _archive.extend(reference.read_omni(LOW, 60))
     return _archive
+
+
+def kp_dst():
+    if not _kp_dst:
+        _kp_dst.extend(reference.read_kp_dst(LOW))
+    return _kp_dst
 
 
 # ------------------------------------------------------------------ numerical consistency
@@ -217,11 +241,20 @@ class Hourly(Case):
         self.matches_reference(a, 60, 1963, 3)
 
     def test_end_of_archive(self):
-        last = int(archive()[0][-1, 0])
+        """the last year has the same records as runQD, but ends with the OMNI data"""
+        t, v = archive()
+        with open(LOW) as f:
+            kp, dst = np.array([(int(x[218:221]), int(x[225:231])) for x in f]).T
+        end = min(np.flatnonzero(x)[-1] for x in ((~np.isnan(v)).any(axis=1), kp != 99, dst != 99999))
+        last, day, hour, _ = map(int, t[end])
+        end = dt.datetime(last, 1, 1) + dt.timedelta(days=day, hours=hour)
         a, _ = continuous(60, last - 2, 3)
         b, r = build(60, last - 2, 3)
         self.ok(r)
-        self.same(a, b, 60, last - 2, 3)
+        self.same(a, b, 60, last - 2, 2)
+        ra, rb = records(a, 60, last, 1), records(b, 60, last, 1)
+        self.assertEqual(rb[-1][:19], end.isoformat())
+        self.assertEqual(rb, ra[:day * 24 + hour + 1])
         self.matches_reference(a, 60, last - 2, 3)
 
     def test_62_years(self):
@@ -388,6 +421,25 @@ class Restart(Case):
 
 # ------------------------------------------------------------------ incomplete builds
 
+def set_fill(rows, cad, start, stop=None, wind=True, indices=True):
+    """fill values in rows[start:stop], as OMNI has them after the end of the data"""
+    columns = list(reference.COLUMNS[cad]) if wind else []
+    if indices and cad == 60:
+        columns += [(218, 3, 99), (225, 6, 99999)]                  # Kp, Dst
+    for i in range(*slice(start, stop).indices(len(rows))):
+        for col, width, fill in columns:
+            rows[i] = rows[i][:col] + str(fill).rjust(width) + rows[i][col + width:]
+
+
+def add_high_res(raw, cad, year, edit=None):
+    """a copy of a high-resolution file, edited, in a raw data directory"""
+    rows = read(f'{HIGH}/{HRO[cad]}{year}.asc').splitlines(keepends=True)
+    if edit:
+        edit(rows)
+    with open(f'{raw}/omni/high_res_omni/{HRO[cad]}{year}.asc', 'w') as f:
+        f.writelines(rows)
+
+
 class Build(Case):
     def test_bad_hourly_input(self):
         """read errors and incomplete input stop the build; existing files stay"""
@@ -446,7 +498,8 @@ class Build(Case):
         self.assertIn('hour 1983: no OMNI data yet, skipped', r.stdout)
         _, r = build(60, 1982, 1, out=out, raw=hourly_raw(lambda x: x.__delitem__(slice(8760 + 24 * 200, None)), last=1982),
                      this_year=1982)
-        self.fails(r, 'the input ends at 1982-07-19 23:00, but .* has files from 1982-07-20 on')
+        # OMNI has no solar wind at 22:00 and 23:00
+        self.fails(r, 'the input ends at 1982-07-19 21:00, but .* has files from 1982-07-20 on')
         out, r = build(60, 1982, 1, raw=raw, this_year=1983)
         self.fails(r, 'QinDenton_19821028_hour: 13 records, expected 24')
         _, r = build(60, 1983, 1, raw=raw, this_year=1983)
@@ -466,6 +519,161 @@ class Build(Case):
                 self.ok(r)
                 self.assertIn(f'41 files, the input ends at {end}', r.stdout)
                 self.assertIn('WARNING: no 5min OMNI data for 2020', r.stderr)
+
+    def ends_at(self, out, cad, year, end):
+        """the files of a year stop at end, without fill values and without a restart file"""
+        rows = records(out, cad, year, 1)
+        self.assertEqual(rows[-1][:19], end)
+        self.assertEqual(len(rows), (dt.datetime.fromisoformat(end) - dt.datetime(year, 1, 1)).total_seconds()
+                         // (60 * cad) + 1)
+        v = numbers(rows)
+        self.assertTrue((v[:, 16:18] < 99).all() and (v[:, 18] != 99999).all())
+        self.assertEqual(glob.glob(f'{out}/{year}/*.restart'), [])
+
+    def test_padded_year(self):
+        """OMNI pads 2021 and 2022 with fill: 2021 ends with the data, 2022 has none"""
+        n = 8784 + 24 * 200                                         # 2021-07-20 00:00
+        for wind, indices, end in ((n + 5, n + 9, '2021-07-20T04:00:00'), (n + 9, n + 3, '2021-07-20T02:00:00')):
+            def edit(rows):
+                set_fill(rows, 60, wind, indices=False)
+                set_fill(rows, 60, indices, wind=False)
+            raw = hourly_raw(edit, first=2020, last=2022)
+            for this_year in (2021, 2022):                          # 2022: a build in January
+                with self.subTest(end=end, this_year=this_year):
+                    out, r = build(60, 2021, 2, raw=raw, this_year=this_year)
+                    self.ok(r)
+                    self.assertIn(f'hour 2021: 201 files, the input ends at {end[:16].replace("T", " ")}', r.stdout)
+                    self.assertIn('hour 2022: no OMNI data yet, skipped', r.stdout)
+                    self.ends_at(out, 60, 2021, end)
+                    self.assertEqual(os.listdir(out), ['2021'])
+        with self.subTest('a restart file of an older build is removed'):
+            old = f'{out}/2021/QinDenton_20211231_hour.restart'
+            open(old, 'w').close()
+            _, r = build(60, 2021, 1, out=out, raw=raw, this_year=2021)
+            self.ok(r)
+            self.assertFalse(os.path.exists(old))
+        with self.subTest('cut short in the fill values'):
+            def cut(rows):
+                edit(rows)
+                del rows[8784 + 24 * 300 + 7:]
+            good = snapshot(out)
+            _, r = build(60, 2021, 1, out=out, raw=hourly_raw(cut, first=2020, last=2021), this_year=2022)
+            self.fails(r, 'QinDenton_20211028_hour: 7 records, expected 24')
+            self.assertIn('was not changed', r.stderr)
+            self.assertEqual(snapshot(out), good)
+
+    def test_padded_year_high_res(self):
+        """5 min ends with the solar wind, or half an hour after the last Kp and Dst"""
+        hour = 24 * 40 + 4                                          # 2021-02-10 04:00
+        for hours, rows5, end in ((hour + 24, 12 * hour + 3, '2021-02-10T04:10:00'),
+                                  (hour + 1, 12 * hour + 99, '2021-02-10T04:25:00')):
+            raw = hourly_raw(lambda x: set_fill(x, 60, 8784 + hours), first=2020, last=2022)
+            add_high_res(raw, 5, 2021, lambda x: set_fill(x, 5, rows5))
+            add_high_res(raw, 5, 2022, lambda x: set_fill(x, 5, 0))
+            for this_year in (2021, 2022):
+                with self.subTest(end=end, this_year=this_year):
+                    out, r = build(5, 2021, 2, raw=raw, this_year=this_year)
+                    self.ok(r)
+                    self.assertIn('5min 2022: no OMNI data yet, skipped', r.stdout)
+                    self.ends_at(out, 5, 2021, end)
+        with self.subTest('cut short'):
+            add_high_res(raw, 5, 2021, lambda x: (set_fill(x, 5, rows5), x.__delitem__(slice(288 * 300 + 7, None))))
+            os.unlink(f'{raw}/omni/high_res_omni/omni_5min2022.asc')
+            out, r = build(5, 2021, 1, raw=raw, this_year=2022)
+            self.fails(r, 'QinDenton_20211028_5min: 7 records, expected 288')
+            self.assertEqual(snapshot(out), {})
+
+    def test_past_year_of_fill(self):
+        """it is an error, at the end of the archive and before it; existing files stay"""
+        out, r = build(60, 2021, 1, raw=hourly_raw(first=2020, last=2022))
+        self.ok(r)
+        good = snapshot(out)
+        for name, edit, message in (
+                ('at the end', lambda x: set_fill(x, 60, 8784), 'no hour OMNI data for 2021'),
+                ('all', lambda x: set_fill(x, 60, 8784, 8784 + 8760), 'fill value in Kp, akp3 or Dst'),
+                ('solar wind', lambda x: set_fill(x, 60, 8784, 8784 + 8760, indices=False), 'no observed value')):
+            with self.subTest(name):
+                _, r = build(60, 2021, 1, out=out, raw=hourly_raw(edit, first=2020, last=2022), this_year=2022)
+                self.fails(r, message)
+                self.assertIn('was not changed', r.stderr)
+                self.assertEqual(snapshot(out), good)
+
+    def test_data_end_1min(self):
+        """with and without an hourly record after the last Kp and Dst"""
+        raw = hourly_raw(lambda x: set_fill(x, 60, 8784 + 5), first=2020, last=2021)
+        add_high_res(raw, 1, 2021)
+        self.assertEqual(self.data_end(raw, 1), '2021 1 4 29\n')
+        raw = hourly_raw(lambda x: x.__delitem__(slice(8784 + 5, None)), first=2020, last=2021)
+        add_high_res(raw, 1, 2021)
+        self.assertEqual(self.data_end(raw, 1), '2021 1 4 59\n')
+        add_high_res(raw, 1, 2021, lambda x: set_fill(x, 1, 4 * 60 + 13))
+        self.assertEqual(self.data_end(raw, 1), '2021 1 4 12\n')
+
+    def data_end(self, raw, cad):
+        return subprocess.run([sys.executable, f'{CODE}/check_daily.py', 'data-end', f'{raw}/omni', str(cad)],
+                              text=True, capture_output=True, check=True).stdout
+
+    def trim_files(self):
+        """empty files of 100 days up to 2024-12-31"""
+        out = new_dir('trim')
+        os.mkdir(f'{out}/2024')
+        for d in range(100):
+            for f in ('hour.txt', '5min.txt', '1min.txt') + ('hour.restart',) * (d == 0):
+                day = dt.date(2024, 12, 31) - dt.timedelta(days=d)
+                open(f'{out}/2024/QinDenton_{day:%Y%m%d}_{f}', 'w').close()
+        return out
+
+    def test_trim_limit(self):
+        """more than 60 days are only removed with --force, and none with --dry-run"""
+        def trim(*args):
+            return subprocess.run([sys.executable, f'{CODE}/removeQDAfterDate.py', *args], cwd=out, text=True,
+                                  capture_output=True)
+        out = self.trim_files()
+        everything = snapshot(out)
+        r = trim('-d', '2024-10-31')
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, '61 days .* Nothing was deleted')
+        self.assertEqual(snapshot(out), everything)
+        for args in (['-n', '-d', '2024-12-29'], ['--dry-run', '--force', '-d', '2024-12-29']):
+            r = trim(*args)
+            self.ok(r)
+            self.assertEqual(len(re.findall(r'^2024/QinDenton_202412(30|31)_', r.stdout, re.M)), 7)
+            self.assertEqual(len(r.stdout.splitlines()), 8)
+            self.assertEqual(snapshot(out), everything)
+        self.assertEqual(trim('--max-days', '1', '-d', '2024-12-29').returncode, 1)
+        self.assertEqual(snapshot(out), everything)
+        self.ok(trim('-d', '2024-11-01'))                           # 60 days
+        self.assertEqual(len(os.listdir(f'{out}/2024')), 40 * 3)
+        self.ok(trim('--force', '-d', '2024-01-01'))
+        self.assertEqual(os.listdir(f'{out}/2024'), [])
+
+    def test_trim_date_from_page(self):
+        def trim(line, *args):
+            page = io.BytesIO(f'<html>\n{line}\n</html>\n'.encode())
+            with mock.patch('urllib.request.urlopen', return_value=page), \
+                    mock.patch.object(sys, 'argv', ['removeQDAfterDate.py', '-a', *args]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                runpy.run_path(f'{CODE}/removeQDAfterDate.py', run_name='__main__')
+        out = self.trim_files()
+        everything = snapshot(out)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(out)
+        for line, error, message in (
+                ('IMF and Plasma 1981-01-01 1994-12-31 2024-12-29', SystemExit, 'Nothing was deleted'),
+                ('IMF and Plasma 2024-12-29 1981-01-01', Exception, "Can't uniquely"),
+                ('IMF and Plasma 1981-01-01 2024-13-29', Exception, "Can't uniquely"),
+                ('IMF and Plasma 2024-12-29', Exception, "Can't uniquely"),
+                ('Plasma 1981-01-01 2024-12-29', Exception, "Can't uniquely")):
+            with self.subTest(line):
+                with self.assertRaisesRegex(error, message):
+                    trim(line)
+                self.assertEqual(snapshot(out), everything)
+        trim('IMF and Plasma 1981-01-01 - 2024-12-29', '-n')
+        self.assertEqual(snapshot(out), everything)
+        trim('IMF and Plasma 1981-01-01 - 2024-12-29')
+        self.assertEqual(len(os.listdir(f'{out}/2024')), 98 * 3)
+        trim('IMF and Plasma 1981-01-01 1994-12-31 2024-12-29', '--force')
+        self.assertEqual(os.listdir(f'{out}/2024'), [])
 
     def test_trim(self):
         """trimming also removes the restart file; the next year does not use fill data"""
@@ -508,6 +716,9 @@ class Build(Case):
                     ('NaN', text[:-20].rsplit('1.000', 1)[0] + '  NaN' + text[-20:], 'finite|columns'),
                     ('overflow', text.replace('  400.0', '*******', 1), 'finite|columns'),
                     ('status', text[:-2] + '3\n', 'status'),
+                    ('Kp fill', text.replace('2   1.00  1.00   -10', '2  99.00  1.00   -10', 1), 'fill value in Kp'),
+                    ('akp3 fill', text.replace('2   1.00  1.00   -10', '2   1.00 99.00   -10', 1), 'fill value in Kp'),
+                    ('Dst fill', text.replace('2   1.00  1.00   -10', '2   1.00  1.00 99999', 1), 'fill value in Kp'),
                     ('no header', ''.join(lines[192:]), 'header')):
                 with self.subTest(cad=cad, name=name):
                     os.unlink(path)
@@ -517,6 +728,24 @@ class Build(Case):
                     self.fails(self.check(out, cad, 2020), message)
                     with open(path, 'w') as f:
                         f.write(text)
+        self.fails(self.check(out, cad, 2020, '--until', '2019-12-31'), '1min 2020: no days to check')
+        self.fails(self.check(out, cad, 2020, '0'), 'no years to check')
+        self.ok(self.check(out, cad, 2020, '--until', '2020-01-01'))
+        second = f'{out}/2020/QinDenton_20200102_1min.txt'           # a last day that is incomplete
+        text = read(second)
+        with open(second, 'w') as f:
+            f.write(''.join(text.splitlines(keepends=True)[:-10]))
+        self.ok(self.check(out, cad, 2020, '--until', '2020-01-02T23:49'))
+        self.fails(self.check(out, cad, 2020, '--until', '2020-01-02T23:50'), '1430 records, expected 1431')
+        self.fails(self.check(out, cad, 2020, '--until', '2020-01-02'), '1430 records, expected 1440')
+        with open(second, 'w') as f:
+            f.write(text)
+        first = f'{out}/2020/QinDenton_20200101_1min.txt'
+        text = read(first)
+        with open(first, 'w') as f:                                 # By Bz V N P filled, G not
+            f.write(text.replace('2 2 2 2 2 2 2 2 ', '0 1 0 1 0 2 2 2 '))
+        self.fails(self.check(out, cad, 2020, '--until', '2020-01-01'), 'no observed value')
+        self.ok(self.check(out, cad, 2020, '--until', '2020-01-02'))
 
 
 # ------------------------------------------------------------------ order of a parallel make
